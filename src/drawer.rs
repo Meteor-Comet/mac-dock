@@ -9,8 +9,8 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, KillTimer,
     RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    CS_VREDRAW, HWND_TOPMOST, MF_SEPARATOR, MF_STRING, SWP_SHOWWINDOW, SW_HIDE,
+    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -26,7 +26,7 @@ use crate::renderer::{
     draw_text_single_line, draw_text_wrapped_ellipsis, rgba, LayeredCanvas, RenderFactories,
     ThemePalette, WEIGHT_MEDIUM, WEIGHT_NORMAL, WEIGHT_SEMIBOLD,
 };
-use crate::tray::track_menu_at_cursor;
+use crate::tray::track_menu_at_cursor_aligned;
 
 pub const DRAWER_CLASS_NAME: windows::core::PCWSTR = w!("MacDesktopDrawerClass");
 const TIMER_DRAWER_ANIM: usize = 2;
@@ -358,7 +358,15 @@ impl DrawerView {
         self.anim_progress = 0.02;
         self.start_anim();
         unsafe {
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                self.win_x,
+                self.win_y,
+                self.win_w,
+                self.win_h,
+                SWP_SHOWWINDOW,
+            );
             let _ = SetForegroundWindow(self.hwnd);
         }
     }
@@ -733,17 +741,6 @@ impl DrawerView {
             self.win_h,
             global_alpha,
         );
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                self.win_x,
-                self.win_y + slide_y,
-                self.win_w,
-                self.win_h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
     }
 }
 
@@ -802,7 +799,7 @@ fn show_drawer_item_menu(hwnd: HWND) -> u32 {
         let _ = AppendMenuW(menu, MF_STRING, CMD_DRAWER_PIN as usize, w!("固定到下方常用栏"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_DRAWER_REVEAL as usize, w!("打开文件所在位置"));
-        let cmd = track_menu_at_cursor(hwnd, menu);
+        let cmd = track_menu_at_cursor_aligned(hwnd, menu, false);
         let _ = DestroyMenu(menu);
         cmd
     }
@@ -828,6 +825,9 @@ pub unsafe extern "system" fn drawer_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             crate::with_app(|state| {
+                if state.drawer.context_menu_open {
+                    return;
+                }
                 if !state.drawer.tracking_leave {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -882,6 +882,9 @@ pub unsafe extern "system" fn drawer_wnd_proc(
         WM_MOUSELEAVE => {
             crate::with_app(|state| {
                 state.drawer.tracking_leave = false;
+                if state.drawer.context_menu_open {
+                    return;
+                }
                 if state.drawer.hover_item_idx.is_some()
                     || state.drawer.hover_tab.is_some()
                     || state.drawer.hover_clear

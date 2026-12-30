@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     SetForegroundWindow, TrackPopupMenu, HICON, HMENU, ICONINFO, MF_CHECKED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_APP,
+    TPM_RIGHTBUTTON, TPM_TOPALIGN, WM_APP,
 };
 
 use crate::config::{AppConfig, ThemeMode};
@@ -161,12 +161,25 @@ pub fn show_settings_menu(hwnd: HWND, cfg: &AppConfig) -> u32 {
 }
 
 pub unsafe fn track_menu_at_cursor(hwnd: HWND, menu: HMENU) -> u32 {
+    track_menu_at_cursor_aligned(hwnd, menu, true)
+}
+
+pub unsafe fn track_menu_at_cursor_aligned(
+    hwnd: HWND,
+    menu: HMENU,
+    bottom_align: bool,
+) -> u32 {
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     let _ = SetForegroundWindow(hwnd);
+    let v_align = if bottom_align {
+        TPM_BOTTOMALIGN
+    } else {
+        TPM_TOPALIGN
+    };
     let cmd = TrackPopupMenu(
         menu,
-        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+        TPM_RETURNCMD | TPM_LEFTALIGN | v_align | TPM_RIGHTBUTTON,
         pt.x,
         pt.y,
         0,

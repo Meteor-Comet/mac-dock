@@ -729,6 +729,9 @@ pub unsafe extern "system" fn dock_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             crate::with_app(|state| {
+                if state.dock.context_menu_open {
+                    return;
+                }
                 if !state.dock.tracking_leave {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -748,6 +751,9 @@ pub unsafe extern "system" fn dock_wnd_proc(
         WM_MOUSELEAVE => {
             crate::with_app(|state| {
                 state.dock.tracking_leave = false;
+                if state.dock.context_menu_open {
+                    return;
+                }
                 if state.dock.clear_hover() {
                     state.render_dock();
                 }
