@@ -38,3 +38,6 @@ cargo build --release
 - **启动**：双击 `target\release\mac-dock.exe`；已运行时再次运行会直接切换「更多」面板。
 - **固定与排序**：在 Dock 右键图标可固定/取消固定、左右调整顺序或打开文件位置；在「更多」面板右键图标可固定到下方常用栏。
 - **开机自启（可选）**：按 `Win + R` 输入 `shell:startup`，将 `mac-dock.exe` 的快捷方式放入该目录。
+
+## 开源协议
+本项目基于 [MIT License](LICENSE) 开源。
