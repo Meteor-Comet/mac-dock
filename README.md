@@ -8,11 +8,12 @@
   - 实时中英文搜索（输入即搜、回车启动首项、Esc 清空/关闭）
   - 分类筛选：`全部` / `应用` / `文件夹` / `文件`
   - 滚轮与半透明滚动条、按需懒加载图标、关闭时自动释放离屏位图缓存
-- **极致轻量**：无 Electron / WebView / Qt / 内置字体依赖，Release 单文件约 **398 KB**；空闲时动画定时器自动停止，CPU 占用 0%。
-- **安全隐藏系统桌面图标**：运行期间自动隐藏原生 `SysListView32` 图标，正常退出、`WM_ENDSESSION` 及 panic 时均自动恢复。
+- **极致轻量**：无 Electron / WebView / Qt / 内置字体依赖，Release 单文件约 **409 KB**；空闲时动画定时器自动停止，CPU 占用 0%。
+- **安全隐藏系统桌面图标**：运行期间自动隐藏原生 `SysListView32` 图标，正常退出、`WM_ENDSESSION` 及 panic 时均自动恢复；桌面模式下支持 `Win+D` 回到桌面保持 Dock 可见。
 - **系统托盘与持久化配置**：配置保存于 `%APPDATA%\MacDesktopDock\config.json`，支持切换：
   - 隐藏/显示系统原生桌面图标
   - 总是置顶（Dock 模式）/ 桌面模式
+  - 开机自动启动（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，免管理员权限）
   - 常用栏显示数量（6 / 8 / 10 / 12）
   - 深色磨砂 / 浅色磨砂主题
 
@@ -37,7 +38,7 @@ cargo build --release
 ## 使用提示
 - **启动**：双击 `target\release\mac-dock.exe`；已运行时再次运行会直接切换「更多」面板。
 - **固定与排序**：在 Dock 右键图标可固定/取消固定、左右调整顺序或打开文件位置；在「更多」面板右键图标可固定到下方常用栏。
-- **开机自启（可选）**：按 `Win + R` 输入 `shell:startup`，将 `mac-dock.exe` 的快捷方式放入该目录。
+- **开机自启**：右键托盘图标勾选「开机自动启动」即可（也支持启动参数 `--enable-autostart` / `--disable-autostart`）。
 
 ## 开源协议
 本项目基于 [MIT License](LICENSE) 开源。

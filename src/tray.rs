@@ -25,6 +25,7 @@ pub const CMD_TOGGLE_DRAWER: u32 = 1001;
 pub const CMD_REFRESH: u32 = 1002;
 pub const CMD_TOGGLE_HIDE_NATIVE: u32 = 1003;
 pub const CMD_TOGGLE_TOP_MOST: u32 = 1004;
+pub const CMD_TOGGLE_AUTOSTART: u32 = 1005;
 pub const CMD_MAX_6: u32 = 1010;
 pub const CMD_MAX_8: u32 = 1011;
 pub const CMD_MAX_10: u32 = 1012;
@@ -43,20 +44,29 @@ pub struct TrayIcon {
 impl TrayIcon {
     pub fn new(hwnd: HWND) -> Self {
         let hicon = create_dock_tray_icon();
+        let mut tray = Self {
+            hwnd,
+            hicon,
+            added: false,
+        };
+        tray.ensure_added();
+        tray
+    }
+
+    pub fn ensure_added(&mut self) {
         let mut nid = NOTIFYICONDATAW::default();
         nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
+        nid.hWnd = self.hwnd;
         nid.uID = TRAY_ICON_ID;
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_APP_TRAY;
-        nid.hIcon = hicon;
+        nid.hIcon = self.hicon;
 
         let tip: Vec<u16> = "Mac Desktop Dock".encode_utf16().collect();
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
 
-        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
-        Self { hwnd, hicon, added }
+        self.added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
     }
 }
 
@@ -105,6 +115,13 @@ pub fn show_settings_menu(hwnd: HWND, cfg: &AppConfig) -> u32 {
             MF_STRING | if cfg.always_on_top { MF_CHECKED } else { MF_UNCHECKED },
             CMD_TOGGLE_TOP_MOST as usize,
             w!("总是置顶 (Dock模式)"),
+        );
+        let autostart = crate::desktop::is_autostart_enabled();
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | if autostart { MF_CHECKED } else { MF_UNCHECKED },
+            CMD_TOGGLE_AUTOSTART as usize,
+            w!("开机自动启动"),
         );
 
         if let Ok(sub_count) = CreatePopupMenu() {

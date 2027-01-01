@@ -9,7 +9,10 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS,
@@ -20,6 +23,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+};
 use windows::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
@@ -34,6 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const WM_APP_REFRESH_DESKTOP: u32 = WM_APP + 2;
 pub const ICON_TARGET_SIZE: u32 = 64;
+const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("MacDesktopDock");
 
 static NATIVE_ORIGINALLY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static NATIVE_CURRENTLY_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -622,6 +631,58 @@ pub fn restore_native_desktop_icons_if_hidden() {
     }
 }
 
+pub fn format_run_value(exe_path: &Path) -> String {
+    format!("\"{}\"", exe_path.to_string_lossy())
+}
+
+pub fn is_autostart_enabled() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_QUERY_VALUE, &mut hkey)
+            != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let mut data_len: u32 = 0;
+        let status = RegQueryValueExW(
+            hkey,
+            RUN_VALUE_NAME,
+            None,
+            None,
+            None,
+            Some(&mut data_len),
+        );
+        let _ = RegCloseKey(hkey);
+        status == ERROR_SUCCESS && data_len > 2
+    }
+}
+
+pub fn set_autostart_enabled(enable: bool) -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_SET_VALUE, &mut hkey)
+            != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let ok = if enable {
+            if let Ok(exe) = std::env::current_exe() {
+                let wide = to_wide(&format_run_value(&exe));
+                let bytes =
+                    std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+                RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes)) == ERROR_SUCCESS
+            } else {
+                false
+            }
+        } else {
+            let status = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+            status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND
+        };
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
 pub fn spawn_desktop_watcher(target_hwnd: HWND) {
     let hwnd_raw = target_hwnd.0 as isize;
     let dirs = desktop_directories();
@@ -728,5 +789,11 @@ mod tests {
         assert_eq!(down[0], 50); // (100+0+100+0)/4
         assert_eq!(down[1], 63); // (50+0+200+0)/4 = 62.5 -> 63
         assert_eq!(down[3], 160); // (128+0+255+255)/4 = 159.5 -> 160
+    }
+
+    #[test]
+    fn test_format_run_value() {
+        let p = Path::new(r"D:\文档\My Apps\mac-dock.exe");
+        assert_eq!(format_run_value(p), r#""D:\文档\My Apps\mac-dock.exe""#);
     }
 }

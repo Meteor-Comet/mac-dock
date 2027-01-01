@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
@@ -6,6 +6,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_F};
 use windows::Win32::Graphics::Direct2D::{ID2D1RenderTarget, D2D1_ROUNDED_RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -13,14 +14,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WINDOWPOS, CS_HREDRAW, CS_VREDRAW, GWLP_HWNDPARENT,
-    GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWLP_HWNDPARENT,
+    GWL_EXSTYLE, GW_HWNDPREV, GW_OWNER, HWND_TOP, HWND_TOPMOST, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, SC_MINIMIZE, SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WINDOWPOS,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config::{AppConfig, ThemeMode};
@@ -37,8 +41,48 @@ use crate::AppState;
 
 pub const DOCK_CLASS_NAME: windows::core::PCWSTR = w!("MacDesktopDockClass");
 pub const WM_APP_TOGGLE_DRAWER: u32 = WM_APP + 3;
+pub const WM_APP_SYNC_ZORDER: u32 = WM_APP + 4;
 const TIMER_ANIM: usize = 1;
+const TIMER_ZORDER_SETTLE: usize = 3;
 static DOCK_ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(true);
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+static ALLOW_ZORDER_UPDATE: AtomicBool = AtomicBool::new(false);
+static DOCK_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopZOrderAction {
+    AlreadyInPlace,
+    TopOfNormalBand,
+    BelowPrev,
+}
+
+pub fn choose_desktop_insert_after(
+    prev_is_dock: bool,
+    prev_is_null_or_topmost: bool,
+) -> DesktopZOrderAction {
+    if prev_is_dock {
+        DesktopZOrderAction::AlreadyInPlace
+    } else if prev_is_null_or_topmost {
+        DesktopZOrderAction::TopOfNormalBand
+    } else {
+        DesktopZOrderAction::BelowPrev
+    }
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    let raw = DOCK_HWND_RAW.load(Ordering::Relaxed);
+    if raw != 0 {
+        let _ = PostMessageW(HWND(raw as *mut _), WM_APP_SYNC_ZORDER, WPARAM(0), LPARAM(0));
+    }
+}
 
 const CMD_ITEM_OPEN: u32 = 2001;
 const CMD_ITEM_PIN_TOGGLE: u32 = 2002;
@@ -102,6 +146,14 @@ pub struct DockView {
     pub anim_running: bool,
     pub context_menu_open: bool,
     pub always_on_top: bool,
+    win_event_hooks: [HWINEVENTHOOK; 2],
+}
+
+impl Drop for DockView {
+    fn drop(&mut self) {
+        self.unhook_win_events();
+        DOCK_HWND_RAW.store(0, Ordering::SeqCst);
+    }
 }
 
 impl DockView {
@@ -116,6 +168,8 @@ impl DockView {
                 ..Default::default()
             };
             let _ = RegisterClassW(&wc);
+            let tb_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+            TASKBAR_CREATED_MSG.store(tb_msg, Ordering::SeqCst);
 
             let mut ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             if always_on_top {
@@ -140,6 +194,27 @@ impl DockView {
             let metrics = DockMetrics::for_dpi(if dpi == 0 { 96 } else { dpi });
             let canvas = LayeredCanvas::new(factories)?;
 
+            DOCK_HWND_RAW.store(hwnd.0 as isize, Ordering::SeqCst);
+            let hook_flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            let hook_fg = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                hook_flags,
+            );
+            let hook_min = SetWinEventHook(
+                EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_SYSTEM_MINIMIZEEND,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                hook_flags,
+            );
+
             let mut view = Self {
                 hwnd,
                 canvas,
@@ -160,9 +235,21 @@ impl DockView {
                 anim_running: false,
                 context_menu_open: false,
                 always_on_top,
+                win_event_hooks: [hook_fg, hook_min],
             };
             view.apply_window_mode(always_on_top);
             Ok(view)
+        }
+    }
+
+    pub fn unhook_win_events(&mut self) {
+        unsafe {
+            for h in &mut self.win_event_hooks {
+                if !h.is_invalid() {
+                    let _ = UnhookWinEvent(*h);
+                    *h = HWINEVENTHOOK::default();
+                }
+            }
         }
     }
 
@@ -171,6 +258,7 @@ impl DockView {
         DOCK_ALWAYS_ON_TOP.store(always_on_top, Ordering::SeqCst);
         unsafe {
             let mut ex_style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            ALLOW_ZORDER_UPDATE.store(true, Ordering::SeqCst);
             if always_on_top {
                 ex_style |= WS_EX_TOPMOST.0;
                 let _ = SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, 0);
@@ -192,7 +280,7 @@ impl DockView {
                 }
                 let _ = SetWindowPos(
                     self.hwnd,
-                    HWND_BOTTOM,
+                    HWND_TOP,
                     0,
                     0,
                     0,
@@ -200,7 +288,73 @@ impl DockView {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
+            ALLOW_ZORDER_UPDATE.store(false, Ordering::SeqCst);
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        self.sync_zorder();
+    }
+
+    pub fn sync_zorder(&self) {
+        if self.context_menu_open {
+            return;
+        }
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() || !IsWindowVisible(self.hwnd).as_bool() {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            ALLOW_ZORDER_UPDATE.store(true, Ordering::SeqCst);
+            if self.always_on_top {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            } else if let Some((_, defview_parent)) = find_desktop_listview() {
+                if !defview_parent.is_invalid() {
+                    let cur_owner = GetWindow(self.hwnd, GW_OWNER).unwrap_or_default();
+                    if cur_owner != defview_parent {
+                        let _ = SetWindowLongPtrW(
+                            self.hwnd,
+                            GWLP_HWNDPARENT,
+                            defview_parent.0 as isize,
+                        );
+                    }
+                    let prev = GetWindow(defview_parent, GW_HWNDPREV).unwrap_or_default();
+                    let prev_is_dock = prev == self.hwnd;
+                    let prev_is_null_or_topmost = prev.is_invalid()
+                        || (GetWindowLongPtrW(prev, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+                    match choose_desktop_insert_after(prev_is_dock, prev_is_null_or_topmost) {
+                        DesktopZOrderAction::AlreadyInPlace => {}
+                        DesktopZOrderAction::TopOfNormalBand => {
+                            let _ = SetWindowPos(
+                                self.hwnd,
+                                HWND_TOP,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                        DesktopZOrderAction::BelowPrev => {
+                            let _ = SetWindowPos(
+                                self.hwnd,
+                                prev,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        }
+                    }
+                }
+            }
+            ALLOW_ZORDER_UPDATE.store(false, Ordering::SeqCst);
         }
     }
 
@@ -530,21 +684,17 @@ impl DockView {
 
     pub fn ensure_shown(&self) {
         unsafe {
-            let z = if self.always_on_top {
-                HWND_TOPMOST
-            } else {
-                HWND_BOTTOM
-            };
             let _ = SetWindowPos(
                 self.hwnd,
-                z,
+                None,
                 self.win_x,
                 self.win_y,
                 self.win_w,
                 self.win_h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
+        self.sync_zorder();
     }
 }
 
@@ -676,6 +826,11 @@ pub fn handle_settings_command(state: &mut AppState, cmd: u32) -> bool {
             state.config.save();
             true
         }
+        CMD_TOGGLE_AUTOSTART => {
+            let currently = crate::desktop::is_autostart_enabled();
+            let _ = crate::desktop::set_autostart_enabled(!currently);
+            true
+        }
         CMD_MAX_6 | CMD_MAX_8 | CMD_MAX_10 | CMD_MAX_12 => {
             state.config.max_dock_items = match cmd {
                 CMD_MAX_6 => 6,
@@ -765,6 +920,13 @@ pub unsafe extern "system" fn dock_wnd_proc(
                 crate::with_app(|state| {
                     state.dock.step_animation();
                     state.render_dock();
+                });
+            } else if wparam.0 == TIMER_ZORDER_SETTLE {
+                let _ = KillTimer(hwnd, TIMER_ZORDER_SETTLE);
+                crate::with_app(|state| {
+                    if !state.dock.context_menu_open && !state.drawer.context_menu_open {
+                        state.dock.sync_zorder();
+                    }
                 });
             }
             LRESULT(0)
@@ -911,11 +1073,26 @@ pub unsafe extern "system" fn dock_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_APP_SYNC_ZORDER => {
+            crate::with_app(|state| {
+                if !state.dock.context_menu_open && !state.drawer.context_menu_open {
+                    state.dock.sync_zorder();
+                    let _ = SetTimer(hwnd, TIMER_ZORDER_SETTLE, 80, None);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_SYSCOMMAND => {
+            if (wparam.0 as u32 & 0xFFF0) == SC_MINIMIZE {
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_WINDOWPOSCHANGING => {
             let always_on_top = DOCK_ALWAYS_ON_TOP.load(Ordering::Relaxed);
-            if !always_on_top && lparam.0 != 0 {
+            if !always_on_top && !ALLOW_ZORDER_UPDATE.load(Ordering::Relaxed) && lparam.0 != 0 {
                 let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-                wp.hwndInsertAfter = HWND_BOTTOM;
+                wp.flags |= SWP_NOZORDER;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -943,16 +1120,33 @@ pub unsafe extern "system" fn dock_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_ZORDER_SETTLE);
             restore_native_desktop_icons_if_hidden();
             crate::with_app(|state| {
                 state.dock.stop_anim();
+                state.dock.unhook_win_events();
                 state.drawer.hide_immediate();
                 state.tray = None;
             });
             PostQuitMessage(0);
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let tb_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if tb_msg != 0 && msg == tb_msg {
+                crate::with_app(|state| {
+                    if let Some(tray) = state.tray.as_mut() {
+                        tray.ensure_added();
+                    }
+                    if state.config.hide_native_icons {
+                        state.native_ctrl.set_hidden(true);
+                    }
+                    state.relayout_and_render_all();
+                });
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -996,6 +1190,26 @@ mod tests {
         assert_eq!(hit_test_slot(100.0, &centers, 28.0), Some(1));
         assert_eq!(hit_test_slot(180.0, &centers, 28.0), Some(2));
         assert_eq!(hit_test_slot(220.0, &centers, 28.0), None);
+    }
+
+    #[test]
+    fn test_choose_desktop_insert_after() {
+        assert_eq!(
+            choose_desktop_insert_after(true, false),
+            DesktopZOrderAction::AlreadyInPlace
+        );
+        assert_eq!(
+            choose_desktop_insert_after(true, true),
+            DesktopZOrderAction::AlreadyInPlace
+        );
+        assert_eq!(
+            choose_desktop_insert_after(false, true),
+            DesktopZOrderAction::TopOfNormalBand
+        );
+        assert_eq!(
+            choose_desktop_insert_after(false, false),
+            DesktopZOrderAction::BelowPrev
+        );
     }
 }
 

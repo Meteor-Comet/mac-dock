@@ -167,6 +167,14 @@ pub fn with_app<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
 }
 
 fn main() {
+    for arg in std::env::args().skip(1) {
+        if arg == "--enable-autostart" {
+            let _ = desktop::set_autostart_enabled(true);
+        } else if arg == "--disable-autostart" {
+            let _ = desktop::set_autostart_enabled(false);
+        }
+    }
+
     // Always restore native desktop icons if a panic happens
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
